@@ -1,0 +1,33 @@
+{
+  "name": "morpheus-meta-agent",
+  "version": "1.0.0",
+  "description": "Morpheus - The AI agent that builds its own tools using AWS SAM and Bedrock",
+  "main": "index.js",
+  "scripts": {
+    "build": "sam build",
+    "deploy": "sam deploy --guided",
+    "deploy:prod": "sam deploy --config-env production",
+    "local": "sam local start-api",
+    "test": "cd src/orchestrator && npm test",
+    "install:deps": "cd src/orchestrator && npm install",
+    "clean": "sam build --clean"
+  },
+  "keywords": [
+    "aws",
+    "sam",
+    "serverless",
+    "bedrock",
+    "ai",
+    "meta-agent",
+    "lambda",
+    "typescript"
+  ],
+  "author": "Morpheus Development Team",
+  "license": "MIT",
+  "devDependencies": {
+    "@aws-sdk/types": "^3.490.0"
+  },
+  "engines": {
+    "node": ">=20.0.0"
+  }
+}

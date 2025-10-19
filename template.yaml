@@ -1,0 +1,419 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Transform: AWS::Serverless-2016-10-31
+Description: >
+  Morpheus - The agent that builds its own tools.
+
+Globals:
+  Function:
+    Timeout: 300 # 5 minutes for the complex Forge workflow
+    Runtime: nodejs20.x
+    MemorySize: 512
+
+Parameters:
+  Environment:
+    Type: String
+    Description: Deployment environment (dev, staging, prod)
+    Default: "dev"
+    AllowedValues:
+      - dev
+      - staging
+      - prod
+  
+  BedrockAgentId:
+    Type: String
+    Description: The Bedrock Agent ID for Morpheus
+    Default: "YOUR_AGENT_ID"
+  
+  BedrockAgentAliasId:
+    Type: String
+    Description: The Bedrock Agent Alias ID for Morpheus
+    Default: "YOUR_AGENT_ALIAS_ID"
+  
+  BedrockModelId:
+    Type: String
+    Description: The Bedrock Model ID for code generation
+    Default: "anthropic.claude-3-opus-20240229-v1:0"
+  
+  LogLevel:
+    Type: String
+    Description: Log level for the application
+    Default: "INFO"
+    AllowedValues:
+      - DEBUG
+      - INFO
+      - WARN
+      - ERROR
+  
+  GeneratedToolsPrefix:
+    Type: String
+    Description: Prefix for generated Lambda function names
+    Default: "morpheus-tool"
+  
+  MaxConcurrentForgeOperations:
+    Type: Number
+    Description: Maximum number of concurrent Forge operations
+    Default: 5
+    MinValue: 1
+    MaxValue: 20
+  
+  # Security Parameters
+  MaxRequestsPerMinute:
+    Type: Number
+    Description: Maximum requests per minute per client
+    Default: 10
+    MinValue: 1
+    MaxValue: 100
+  
+  MaxRequestsPerHour:
+    Type: Number
+    Description: Maximum requests per hour per client
+    Default: 100
+    MinValue: 10
+    MaxValue: 1000
+  
+  MaxRequestsPerDay:
+    Type: Number
+    Description: Maximum requests per day per client
+    Default: 500
+    MinValue: 50
+    MaxValue: 5000
+  
+  MaxToolGenerationsPerDay:
+    Type: Number
+    Description: Maximum tool generations per day per client
+    Default: 20
+    MinValue: 1
+    MaxValue: 100
+  
+  SecurityAlertsEmail:
+    Type: String
+    Description: Email address for security alerts (optional)
+    Default: ""
+  
+  EnableSecurityMonitoring:
+    Type: String
+    Description: Enable security monitoring and alerting
+    Default: "true"
+    AllowedValues:
+      - "true"
+      - "false"
+
+Conditions:
+  EnableAlerting: !Not [!Equals [!Ref SecurityAlertsEmail, ""]]
+  SecurityMonitoringEnabled: !Equals [!Ref EnableSecurityMonitoring, "true"]
+
+Resources:
+  # --- Security Alerts SNS Topic ---
+  SecurityAlertsTopic:
+    Type: AWS::SNS::Topic
+    Condition: EnableAlerting
+    Properties:
+      TopicName: !Sub "${AWS::StackName}-security-alerts"
+      DisplayName: "Morpheus Security Alerts"
+      Subscription:
+        - Protocol: email
+          Endpoint: !Ref SecurityAlertsEmail
+
+  # --- State management table for pending tasks ---
+  MorpheusStateTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      AttributeDefinitions:
+        - AttributeName: "SessionId"
+          AttributeType: "S"
+      KeySchema:
+        - AttributeName: "SessionId"
+          KeyType: "HASH"
+      BillingMode: PAY_PER_REQUEST
+      TimeToLiveSpecification:
+        AttributeName: "TTL"
+        Enabled: true
+
+  # --- Performance cache table for successful code generation patterns ---
+  MorpheusPerformanceCache:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      AttributeDefinitions:
+        - AttributeName: "cacheKey"
+          AttributeType: "S"
+        - AttributeName: "lastUsed"
+          AttributeType: "N"
+        - AttributeName: "usageCount"
+          AttributeType: "N"
+      KeySchema:
+        - AttributeName: "cacheKey"
+          KeyType: "HASH"
+      BillingMode: PAY_PER_REQUEST
+      TimeToLiveSpecification:
+        AttributeName: "ttl"
+        Enabled: true
+      GlobalSecondaryIndexes:
+        - IndexName: "LastUsedIndex"
+          KeySchema:
+            - AttributeName: "lastUsed"
+              KeyType: "HASH"
+          Projection:
+            ProjectionType: "ALL"
+        - IndexName: "UsageCountIndex"
+          KeySchema:
+            - AttributeName: "usageCount"
+              KeyType: "HASH"
+          Projection:
+            ProjectionType: "ALL"
+
+  # --- Template cache table for reusable code templates ---
+  MorpheusTemplateCache:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      AttributeDefinitions:
+        - AttributeName: "templateId"
+          AttributeType: "S"
+        - AttributeName: "category"
+          AttributeType: "S"
+        - AttributeName: "lastUsed"
+          AttributeType: "N"
+      KeySchema:
+        - AttributeName: "templateId"
+          KeyType: "HASH"
+      BillingMode: PAY_PER_REQUEST
+      GlobalSecondaryIndexes:
+        - IndexName: "CategoryIndex"
+          KeySchema:
+            - AttributeName: "category"
+              KeyType: "HASH"
+            - AttributeName: "lastUsed"
+              KeyType: "RANGE"
+          Projection:
+            ProjectionType: "ALL"
+
+  # --- IAM Role for Generated Lambda Functions ---
+  GeneratedLambdaExecutionRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: !Sub "${AWS::StackName}-generated-lambda-role"
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: lambda.amazonaws.com
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - arn:aws:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole
+      Policies:
+        - PolicyName: GeneratedLambdaPolicy
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action:
+                  - logs:CreateLogGroup
+                  - logs:CreateLogStream
+                  - logs:PutLogEvents
+                Resource: !Sub "arn:aws:logs:${AWS::Region}:${AWS::AccountId}:log-group:/aws/lambda/${GeneratedToolsPrefix}-*"
+              - Effect: Allow
+                Action:
+                  - bedrock:InvokeModel
+                Resource: "*"
+              - Effect: Allow
+                Action:
+                  - dynamodb:GetItem
+                  - dynamodb:PutItem
+                  - dynamodb:UpdateItem
+                  - dynamodb:DeleteItem
+                  - dynamodb:Query
+                  - dynamodb:Scan
+                Resource: 
+                  - !GetAtt MorpheusStateTable.Arn
+                  - !GetAtt MorpheusPerformanceCache.Arn
+                  - !GetAtt MorpheusTemplateCache.Arn
+
+  # --- The Main Orchestrator Lambda: The heart of Morpheus ---
+  MorpheusOrchestratorLambda:
+    Type: AWS::Serverless::Function
+    Properties:
+      CodeUri: src/orchestrator/
+      Handler: index.lambdaHandler
+      Environment:
+        Variables:
+          ENVIRONMENT: !Ref Environment
+          STATE_TABLE_NAME: !Ref MorpheusStateTable
+          PERFORMANCE_CACHE_TABLE_NAME: !Ref MorpheusPerformanceCache
+          TEMPLATE_CACHE_TABLE_NAME: !Ref MorpheusTemplateCache
+          BEDROCK_AGENT_ID: !Ref BedrockAgentId
+          BEDROCK_AGENT_ALIAS_ID: !Ref BedrockAgentAliasId
+          BEDROCK_MODEL_ID_FOR_CODEGEN: !Ref BedrockModelId
+          AWS_REGION: !Ref AWS::Region
+          LOG_LEVEL: !Ref LogLevel
+          GENERATED_TOOLS_PREFIX: !Ref GeneratedToolsPrefix
+          MAX_CONCURRENT_FORGE_OPERATIONS: !Ref MaxConcurrentForgeOperations
+          GENERATED_LAMBDA_ROLE_ARN: !GetAtt GeneratedLambdaExecutionRole.Arn
+          STACK_NAME: !Ref AWS::StackName
+          # Security Configuration
+          MAX_REQUESTS_PER_MINUTE: !Ref MaxRequestsPerMinute
+          MAX_REQUESTS_PER_HOUR: !Ref MaxRequestsPerHour
+          MAX_REQUESTS_PER_DAY: !Ref MaxRequestsPerDay
+          MAX_TOOL_GENERATIONS_PER_DAY: !Ref MaxToolGenerationsPerDay
+          SECURITY_ALERTS_SNS_TOPIC: !If [EnableAlerting, !Ref SecurityAlertsTopic, ""]
+          ENABLE_SECURITY_MONITORING: !Ref EnableSecurityMonitoring
+          # Security Thresholds
+          SUSPICIOUS_INPUTS_THRESHOLD: "10"
+          RATE_LIMIT_THRESHOLD: "20"
+          DANGEROUS_CODE_THRESHOLD: "5"
+          SYSTEM_ERRORS_THRESHOLD: "5"
+      Policies:
+        # --- Core Permissions ---
+        - DynamoDBCrudPolicy:
+            TableName: !Ref MorpheusStateTable
+        - DynamoDBCrudPolicy:
+            TableName: !Ref MorpheusPerformanceCache
+        - DynamoDBCrudPolicy:
+            TableName: !Ref MorpheusTemplateCache
+        - Statement:
+          # --- Bedrock Agent Invocation ---
+          - Effect: "Allow"
+            Action: 
+              - "bedrock:InvokeAgent"
+            Resource: !Sub "arn:aws:bedrock:${AWS::Region}:${AWS::AccountId}:agent/${BedrockAgentId}"
+          
+          # --- Bedrock Model Access for Code Generation ---
+          - Effect: "Allow"
+            Action: 
+              - "bedrock:InvokeModel"
+            Resource: !Sub "arn:aws:bedrock:${AWS::Region}::foundation-model/${BedrockModelId}"
+          
+          # --- "The Forge" IAM Permissions ---
+          - Effect: "Allow"
+            Action:
+              - "iam:CreateRole"
+              - "iam:GetRole"
+              - "iam:PassRole"
+              - "iam:AttachRolePolicy"
+              - "iam:DetachRolePolicy"
+              - "iam:DeleteRole"
+              - "iam:ListAttachedRolePolicies"
+              - "iam:CreatePolicy"
+              - "iam:GetPolicy"
+              - "iam:DeletePolicy"
+              - "iam:ListPolicyVersions"
+            Resource: 
+              - !Sub "arn:aws:iam::${AWS::AccountId}:role/${GeneratedToolsPrefix}-*"
+              - !Sub "arn:aws:iam::${AWS::AccountId}:policy/${GeneratedToolsPrefix}-*"
+              - !GetAtt GeneratedLambdaExecutionRole.Arn
+          
+          # --- "The Forge" Lambda Management Permissions ---
+          - Effect: "Allow"
+            Action:
+              - "lambda:CreateFunction"
+              - "lambda:UpdateFunctionCode"
+              - "lambda:UpdateFunctionConfiguration"
+              - "lambda:GetFunction"
+              - "lambda:DeleteFunction"
+              - "lambda:AddPermission"
+              - "lambda:RemovePermission"
+              - "lambda:InvokeFunction"
+              - "lambda:ListFunctions"
+              - "lambda:TagResource"
+              - "lambda:UntagResource"
+            Resource: 
+              - !Sub "arn:aws:lambda:${AWS::Region}:${AWS::AccountId}:function:${GeneratedToolsPrefix}-*"
+          
+          # --- "The Forge" Bedrock Agent Management ---
+          - Effect: "Allow"
+            Action:
+              - "bedrock:GetAgent"
+              - "bedrock:UpdateAgent"
+              - "bedrock:PrepareAgent"
+              - "bedrock:CreateAgentActionGroup"
+              - "bedrock:UpdateAgentActionGroup"
+              - "bedrock:DeleteAgentActionGroup"
+              - "bedrock:GetAgentActionGroup"
+              - "bedrock:ListAgentActionGroups"
+            Resource: 
+              - !Sub "arn:aws:bedrock:${AWS::Region}:${AWS::AccountId}:agent/${BedrockAgentId}"
+              - !Sub "arn:aws:bedrock:${AWS::Region}:${AWS::AccountId}:agent-alias/${BedrockAgentId}/${BedrockAgentAliasId}"
+          
+          # --- CloudWatch Logs for Generated Functions ---
+          - Effect: "Allow"
+            Action:
+              - "logs:CreateLogGroup"
+              - "logs:CreateLogStream"
+              - "logs:PutLogEvents"
+              - "logs:DescribeLogGroups"
+              - "logs:DescribeLogStreams"
+            Resource: 
+              - !Sub "arn:aws:logs:${AWS::Region}:${AWS::AccountId}:log-group:/aws/lambda/${GeneratedToolsPrefix}-*"
+              - !Sub "arn:aws:logs:${AWS::Region}:${AWS::AccountId}:log-group:/aws/lambda/${GeneratedToolsPrefix}-*:*"
+          
+          # --- S3 Access for Lambda Deployment Packages ---
+          - Effect: "Allow"
+            Action:
+              - "s3:GetObject"
+              - "s3:PutObject"
+              - "s3:DeleteObject"
+            Resource: 
+              - !Sub "arn:aws:s3:::${AWS::StackName}-deployment-*/*"
+          
+          - Effect: "Allow"
+            Action:
+              - "s3:ListBucket"
+              - "s3:CreateBucket"
+              - "s3:GetBucketLocation"
+            Resource: 
+              - !Sub "arn:aws:s3:::${AWS::StackName}-deployment-*"
+          
+          # --- Security Monitoring Permissions ---
+          - Effect: "Allow"
+            Action:
+              - "cloudwatch:PutMetricData"
+              - "cloudwatch:GetMetricStatistics"
+              - "cloudwatch:ListMetrics"
+            Resource: "*"
+          
+          - Effect: "Allow"
+            Action:
+              - "sns:Publish"
+            Resource: !If [EnableAlerting, !Ref SecurityAlertsTopic, !Ref "AWS::NoValue"]
+      Events:
+        MorpheusApi:
+          Type: Api
+          Properties:
+            Path: /morpheus
+            Method: post
+
+Outputs:
+  MorpheusApi:
+    Description: "API Gateway endpoint URL for Morpheus"
+    Value: !Sub "https://${ServerlessRestApi}.execute-api.${AWS::Region}.amazonaws.com/Prod/morpheus/"
+    Export:
+      Name: !Sub "${AWS::StackName}-api-url"
+  
+  MorpheusOrchestratorFunction:
+    Description: "Morpheus Orchestrator Lambda Function ARN"
+    Value: !GetAtt MorpheusOrchestratorLambda.Arn
+    Export:
+      Name: !Sub "${AWS::StackName}-orchestrator-arn"
+  
+  MorpheusStateTable:
+    Description: "DynamoDB table for Morpheus state management"
+    Value: !Ref MorpheusStateTable
+    Export:
+      Name: !Sub "${AWS::StackName}-state-table"
+  
+  GeneratedLambdaExecutionRoleArn:
+    Description: "IAM Role ARN for generated Lambda functions"
+    Value: !GetAtt GeneratedLambdaExecutionRole.Arn
+    Export:
+      Name: !Sub "${AWS::StackName}-generated-lambda-role-arn"
+  
+  Environment:
+    Description: "Deployment environment"
+    Value: !Ref Environment
+    Export:
+      Name: !Sub "${AWS::StackName}-environment"
+  
+  StackName:
+    Description: "CloudFormation stack name"
+    Value: !Ref AWS::StackName
+    Export:
+      Name: !Sub "${AWS::StackName}-stack-name"
