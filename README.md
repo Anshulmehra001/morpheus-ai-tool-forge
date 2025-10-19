@@ -1,6 +1,12 @@
 # Morpheus Meta-Agent
 
+[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
+[![GitHub Stars](https://img.shields.io/github/stars/Anshulmehra001/morpheus-ai-tool-forge?style=social)](https://github.com/Anshulmehra001/morpheus-ai-tool-forge)
+[![Watch Demo](https://img.shields.io/badge/▶️-Watch%20Demo-red?style=for-the-badge&logo=youtube)](https://youtu.be/k9HKKdFsWkM?si=a3kTtniGKaNUady6)
+
 > The AI agent that builds its own tools
+
+🎥 **[Watch the Live Demo Video](https://youtu.be/k9HKKdFsWkM?si=a3kTtniGKaNUady6)** - See Morpheus create tools in real-time!
 
 Morpheus is a revolutionary meta-agent system built on AWS Serverless Application Model (SAM) that can autonomously create its own tools when faced with tasks it cannot complete with existing capabilities. The system operates through two distinct workflows: a standard workflow for using existing tools, and "The Forge" workflow for dynamically creating, deploying, and integrating new Lambda-based tools when needed.
 
@@ -36,7 +42,7 @@ When Morpheus encounters a task it cannot handle, instead of failing, it:
 
 ```bash
 # Clone the repository
-git clone <repository-url>
+git clone https://github.com/Anshulmehra001/morpheus-ai-tool-forge.git
 cd morpheus-meta-agent
 
 # Validate configuration
@@ -51,6 +57,20 @@ chmod +x scripts/deploy.sh
 ### Option 2: Manual Setup
 
 See [DEPLOYMENT.md](DEPLOYMENT.md) for comprehensive deployment instructions.
+
+## 🎬 Live Demo Video
+
+**[🎥 Watch Morpheus in Action](https://youtu.be/k9HKKdFsWkM?si=a3kTtniGKaNUady6)**
+
+See the complete demonstration of Morpheus creating a Bitcoin price checker tool from scratch in under 30 seconds! The video shows:
+
+- 🔍 **Problem Recognition**: Morpheus identifies it lacks a Bitcoin price tool
+- ⚡ **The Forge Activation**: Real-time Lambda function generation using AWS Bedrock
+- 🚀 **Deployment**: Automatic serverless deployment to AWS
+- ✅ **Integration**: New tool integrated into Bedrock Agent
+- 💰 **Success**: Live Bitcoin price retrieved and returned
+
+*This is not just a demo - it's the future of AI agents!*
 
 ## 🛠️ Setup Instructions
 
@@ -196,10 +216,19 @@ Monitor Morpheus through:
 4. Ensure all tests pass
 5. Submit a pull request
 
-## 📄 License
+## � Links
 
-MIT License - see LICENSE file for details
+- **🎥 [Demo Video](https://youtu.be/k9HKKdFsWkM?si=a3kTtniGKaNUady6)** - Watch Morpheus in action
+- **📂 [GitHub Repository](https://github.com/Anshulmehra001/morpheus-ai-tool-forge)** - Source code and documentation
+- **👨‍💻 [Developer Profile](https://github.com/Anshulmehra001)** - Created by Anshul Mehra
+- **📄 [MIT License](./LICENSE)** - Open source license
+
+## �📄 License
+
+This project is licensed under the MIT License - see the [LICENSE](./LICENSE) file for details.
 
 ---
 
 **Morpheus**: Where AI meets autonomous evolution. 🧬🤖
+
+*Created with ❤️ by [Anshul Mehra](https://github.com/Anshulmehra001)*
